@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HLview — NINA Session Log Visualizer</title>
+  </head>
+  <body>
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="logo-area">
+        <div class="logo-icon">✨</div>
+        <div>
+          <div class="logo-title">HLview</div>
+          <div class="logo-subtitle">NINA Astronomy Session Log Visualizer</div>
+        </div>
+      </div>
+
+      <!-- Center Tabs -->
+      <div id="app-tabs-container" class="tabs-container"></div>
+
+      <!-- Right Header Actions -->
+      <div class="header-actions">
+        <button id="load-example-btn" class="btn btn-sm">
+          <span>✨ Load Example Data</span>
+        </button>
+        <button id="open-file-modal-btn" class="btn btn-primary btn-sm">
+          <span>📂 Load CSV Logs</span>
+        </button>
+        <button id="toggle-sidebar-btn" class="btn btn-sm">
+          <span>⚡ Filters & Rigs</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Container -->
+    <div class="app-container">
+      <!-- Active Visualization Area -->
+      <main id="main-view-container" class="view-container"></main>
+
+      <!-- Right Collapsible Sidebar -->
+      <aside id="sidebar-panel" class="sidebar"></aside>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
