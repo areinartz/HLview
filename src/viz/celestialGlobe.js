@@ -38,7 +38,7 @@ export default {
         </div>
         <div class="floating-control-item">
           <label>Color By:</label>
-          <select id="globe-color-mode" class="select-input" style="width: 110px;">
+          <select id="globe-color-mode" class="select-input" style="width: 120px;">
             <option value="filter" selected>Filter</option>
             <option value="rig">Rig</option>
             <option value="target">Target</option>
@@ -58,10 +58,12 @@ export default {
         </div>
       </div>
       <div id="globe-canvas-container" style="width:100%; height:100%;"></div>
+      <div id="globe-legend" class="viz-legend"></div>
       <div id="globe-tooltip" class="viz-tooltip"></div>
     `;
 
     this.canvasContainer = this.container.querySelector('#globe-canvas-container');
+    this.legendContainer = this.container.querySelector('#globe-legend');
     this.tooltip = this.container.querySelector('#globe-tooltip');
 
     // Controls listeners
@@ -251,7 +253,6 @@ export default {
       positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
       positions[i * 3 + 2] = r * Math.cos(phi);
 
-      // Soft blue/cyan/white star color
       const c = new THREE.Color();
       c.setHSL(0.55 + Math.random() * 0.15, 0.6, 0.7 + Math.random() * 0.3);
       colors[i * 3] = c.r;
@@ -306,7 +307,10 @@ export default {
       this.cylindersGroup.remove(obj);
     }
 
-    if (!this.currentRows || !this.currentRows.length) return;
+    if (!this.currentRows || !this.currentRows.length) {
+      this.renderLegend();
+      return;
+    }
 
     // Group rows into sky bins
     const B = this.binSizeDeg;
@@ -351,7 +355,7 @@ export default {
       bin.rows.push(r);
     }
 
-    // Find max duration for scaling height
+    // Find max duration for scaling overall tower height
     let maxDur = 0;
     this.binnedData.forEach(bin => {
       if (bin.totalDuration > maxDur) maxDur = bin.totalDuration;
@@ -360,83 +364,107 @@ export default {
     const R = this.sphereRadius;
     const cylRadius = Math.max(0.12, 0.15 * (B / 1.0));
 
-    // Render cylinder per bin
+    // Render stacked cylinders per bin
     this.binnedData.forEach((bin) => {
       const totalHours = bin.totalDuration / 3600;
-      // Cylinder height: min 0.3, max 6.0 units
-      const height = 0.3 + (totalHours / Math.max(1, maxDur / 3600)) * 5.5;
+      const totalHeight = 0.3 + (totalHours / Math.max(1, maxDur / 3600)) * 5.5;
 
       const raRad = (bin.binRa * Math.PI) / 180;
       const decRad = (bin.binDec * Math.PI) / 180;
 
-      // Normal unit vector from center of sphere outwards
       const nx = Math.cos(decRad) * Math.cos(raRad);
       const ny = Math.sin(decRad);
       const nz = Math.cos(decRad) * Math.sin(raRad);
       const normal = new THREE.Vector3(nx, ny, nz);
-
-      // Cylinder position: center is at R + height/2 along normal
-      const pos = normal.clone().multiplyScalar(R + height / 2);
-
-      const geometry = new THREE.CylinderGeometry(cylRadius, cylRadius * 0.9, height, 16);
-      const color = this.calculateBinColor(bin);
-
-      const material = new THREE.MeshStandardMaterial({
-        color: color,
-        metalness: 0.3,
-        roughness: 0.3,
-        emissive: color,
-        emissiveIntensity: 0.2
-      });
-
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.copy(pos);
-
-      // Align cylinder Y-axis to normal vector
       const yAxis = new THREE.Vector3(0, 1, 0);
-      mesh.quaternion.setFromUnitVectors(yAxis, normal);
 
-      // Attach data payload for raycasting tooltips
-      mesh.userData = { bin, totalHours };
+      // Check if we stack segments by category (filter, rig, target) or render continuous gradient (hfr, duration)
+      if (this.colorMode === 'filter' || this.colorMode === 'rig' || this.colorMode === 'target') {
+        const catMap = new Map();
 
-      this.cylindersGroup.add(mesh);
+        if (this.colorMode === 'filter') {
+          bin.filters.forEach((dur, f) => catMap.set(f, dur));
+        } else if (this.colorMode === 'rig') {
+          bin.rigs.forEach((dur, r) => catMap.set(r, dur));
+        } else if (this.colorMode === 'target') {
+          // Group duration by target name in bin
+          bin.rows.forEach(r => {
+            catMap.set(r.targetName, (catMap.get(r.targetName) || 0) + r.duration);
+          });
+        }
+
+        const categories = Array.from(catMap.entries()).sort((a, b) => b[1] - a[1]);
+        let currentOffset = 0;
+
+        categories.forEach(([catName, catDuration]) => {
+          const segFraction = catDuration / bin.totalDuration;
+          const segHeight = Math.max(0.1, totalHeight * segFraction);
+          const segHours = catDuration / 3600;
+
+          // Segment center position along normal
+          const segCenterR = R + currentOffset + segHeight / 2;
+          const pos = normal.clone().multiplyScalar(segCenterR);
+
+          const geometry = new THREE.CylinderGeometry(cylRadius, cylRadius * 0.95, segHeight, 16);
+          const colorHex = this.getCategoryHex(catName, this.colorMode);
+          const color = new THREE.Color(colorHex);
+
+          const material = new THREE.MeshStandardMaterial({
+            color: color,
+            metalness: 0.3,
+            roughness: 0.3,
+            emissive: color,
+            emissiveIntensity: 0.25
+          });
+
+          const mesh = new THREE.Mesh(geometry, material);
+          mesh.position.copy(pos);
+          mesh.quaternion.setFromUnitVectors(yAxis, normal);
+
+          mesh.userData = {
+            bin,
+            totalHours,
+            category: catName,
+            categoryHours: segHours
+          };
+
+          this.cylindersGroup.add(mesh);
+          currentOffset += segHeight;
+        });
+      } else {
+        // Continuous color modes: hfr, duration
+        const pos = normal.clone().multiplyScalar(R + totalHeight / 2);
+        const geometry = new THREE.CylinderGeometry(cylRadius, cylRadius * 0.9, totalHeight, 16);
+        const color = this.calculateBinColor(bin);
+
+        const material = new THREE.MeshStandardMaterial({
+          color: color,
+          metalness: 0.3,
+          roughness: 0.3,
+          emissive: color,
+          emissiveIntensity: 0.2
+        });
+
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.copy(pos);
+        mesh.quaternion.setFromUnitVectors(yAxis, normal);
+
+        mesh.userData = { bin, totalHours, category: null };
+        this.cylindersGroup.add(mesh);
+      }
     });
+
+    this.renderLegend();
   },
 
   calculateBinColor(bin) {
-    if (this.colorMode === 'filter') {
-      // Find dominant filter
-      let topFilter = 'Unfiltered';
-      let maxD = 0;
-      bin.filters.forEach((dur, f) => {
-        if (dur > maxD) {
-          maxD = dur;
-          topFilter = f;
-        }
-      });
-      return this.getFilterColor(topFilter);
-    } else if (this.colorMode === 'rig') {
-      let topRig = 'Unfiltered';
-      let maxD = 0;
-      bin.rigs.forEach((dur, r) => {
-        if (dur > maxD) {
-          maxD = dur;
-          topRig = r;
-        }
-      });
-      return this.getRigColor(topRig);
-    } else if (this.colorMode === 'target') {
-      const firstTarget = Array.from(bin.targets)[0] || 'Unknown';
-      return this.stringToColor(firstTarget);
-    } else if (this.colorMode === 'hfr') {
+    if (this.colorMode === 'hfr') {
       const avgHfr = bin.hfrCount ? bin.hfrSum / bin.hfrCount : 3;
-      // 1.5 -> Green (0x10b981), 2.5 -> Yellow (0xffb703), 4.0+ -> Red (0xff2a85)
       if (avgHfr < 2.0) return new THREE.Color(0x10b981);
       if (avgHfr < 3.0) return new THREE.Color(0xffb703);
       return new THREE.Color(0xff2a85);
     } else if (this.colorMode === 'duration') {
       const hours = bin.totalDuration / 3600;
-      // Blue -> Cyan -> Gold
       if (hours < 2) return new THREE.Color(0x3b82f6);
       if (hours < 10) return new THREE.Color(0x00f0ff);
       return new THREE.Color(0xffb703);
@@ -444,35 +472,116 @@ export default {
     return new THREE.Color(0x00f0ff);
   },
 
-  getFilterColor(filterName) {
-    const f = (filterName || '').toUpperCase();
-    if (f.startsWith('H')) return new THREE.Color(0xff3b5c);
-    if (f.startsWith('O')) return new THREE.Color(0x00f0ff);
-    if (f.startsWith('S')) return new THREE.Color(0xd0006f);
-    if (f.startsWith('R')) return new THREE.Color(0xff5252);
-    if (f.startsWith('G')) return new THREE.Color(0x4caf50);
-    if (f.startsWith('B')) return new THREE.Color(0x2196f3);
-    if (f.startsWith('L')) return new THREE.Color(0xe0f7fa);
-    if (f.includes('SV220')) return new THREE.Color(0x9d4edd);
-    return new THREE.Color(0x7c4dff);
+  getCategoryHex(catName, mode) {
+    if (mode === 'filter') return this.getFilterHex(catName);
+    if (mode === 'rig') return this.getRigHex(catName);
+    return this.stringToHex(catName);
   },
 
-  getRigColor(rigName) {
+  getFilterHex(filterName) {
+    const f = (filterName || '').trim().toUpperCase();
+    if (!f || f === 'UNFILTERED') return '#7c4dff';
+    if (f.includes('SV220') || f.includes('DUAL')) return '#9d4edd';
+    if (f.startsWith('H')) return '#ff3b5c';
+    if (f.startsWith('O')) return '#00f0ff';
+    if (f.startsWith('S')) return '#d0006f';
+    if (f.startsWith('R')) return '#ff5252';
+    if (f.startsWith('G')) return '#4caf50';
+    if (f.startsWith('B')) return '#2196f3';
+    if (f.startsWith('L')) return '#e0f7fa';
+    return '#a855f7';
+  },
+
+  getRigHex(rigName) {
     const r = (rigName || '').toLowerCase();
-    if (r.includes('narrowband')) return new THREE.Color(0xff007f);
-    if (r.includes('widefield')) return new THREE.Color(0x9d4edd);
-    if (r.includes('rgb')) return new THREE.Color(0x00f0ff);
-    return new THREE.Color(0xffb703);
+    if (r.includes('narrowband')) return '#ff007f';
+    if (r.includes('widefield')) return '#9d4edd';
+    if (r.includes('rgb')) return '#00f0ff';
+    return '#ffb703';
   },
 
-  stringToColor(str) {
+  stringToHex(str) {
     let hash = 0;
     for (let i = 0; i < str.length; i++) {
       hash = str.charCodeAt(i) + ((hash << 5) - hash);
     }
     const c = (hash & 0x00ffffff).toString(16).toUpperCase();
-    const hex = '#' + '00000'.substring(0, 6 - c.length) + c;
-    return new THREE.Color(hex);
+    return '#' + '00000'.substring(0, 6 - c.length) + c;
+  },
+
+  renderLegend() {
+    if (!this.legendContainer) return;
+    this.legendContainer.innerHTML = '';
+
+    const titleMap = {
+      filter: 'Filter Categories',
+      rig: 'Rig Categories',
+      target: 'Target Categories',
+      hfr: 'HFR Quality',
+      duration: 'Integration Hours'
+    };
+
+    let contentHtml = `<div class="legend-title">${titleMap[this.colorMode] || 'Legend'}</div>`;
+
+    if (this.colorMode === 'filter') {
+      const filters = Array.from(new Set(this.currentRows.map(r => r.filter))).sort();
+      contentHtml += `<div class="legend-items-container">`;
+      filters.forEach(f => {
+        const hex = this.getFilterHex(f);
+        contentHtml += `
+          <div class="legend-item">
+            <span class="legend-swatch" style="background:${hex};"></span>
+            <span>${f}</span>
+          </div>`;
+      });
+      contentHtml += `</div>`;
+    } else if (this.colorMode === 'rig') {
+      const rigs = Array.from(new Set(this.currentRows.map(r => r.rig))).sort();
+      contentHtml += `<div class="legend-items-container">`;
+      rigs.forEach(r => {
+        const hex = this.getRigHex(r);
+        contentHtml += `
+          <div class="legend-item">
+            <span class="legend-swatch" style="background:${hex};"></span>
+            <span>${r}</span>
+          </div>`;
+      });
+      contentHtml += `</div>`;
+    } else if (this.colorMode === 'target') {
+      const targets = Array.from(new Set(this.currentRows.map(r => r.targetName))).slice(0, 10);
+      contentHtml += `<div class="legend-items-container">`;
+      targets.forEach(t => {
+        const hex = this.stringToHex(t);
+        contentHtml += `
+          <div class="legend-item">
+            <span class="legend-swatch" style="background:${hex};"></span>
+            <span>${t}</span>
+          </div>`;
+      });
+      contentHtml += `</div>`;
+    } else if (this.colorMode === 'hfr') {
+      contentHtml += `
+        <div class="legend-gradient-bar">
+          <div class="gradient-strip" style="background: linear-gradient(to right, #10b981, #ffb703, #ff2a85);"></div>
+          <div class="gradient-labels">
+            <span>&lt; 2.0 (Sharp)</span>
+            <span>2.5</span>
+            <span>&gt; 3.0 (Soft)</span>
+          </div>
+        </div>`;
+    } else if (this.colorMode === 'duration') {
+      contentHtml += `
+        <div class="legend-gradient-bar">
+          <div class="gradient-strip" style="background: linear-gradient(to right, #3b82f6, #00f0ff, #ffb703);"></div>
+          <div class="gradient-labels">
+            <span>&lt; 2h</span>
+            <span>5h</span>
+            <span>&gt; 10h</span>
+          </div>
+        </div>`;
+    }
+
+    this.legendContainer.innerHTML = contentHtml;
   },
 
   initRaycaster() {
@@ -501,22 +610,28 @@ export default {
       const obj = intersects[0].object;
       if (this.hoveredObject !== obj) {
         if (this.hoveredObject) {
-          this.hoveredObject.material.emissiveIntensity = 0.2;
+          this.hoveredObject.material.emissiveIntensity = 0.25;
         }
         this.hoveredObject = obj;
-        this.hoveredObject.material.emissiveIntensity = 0.7;
+        this.hoveredObject.material.emissiveIntensity = 0.75;
       }
 
-      const { bin, totalHours } = obj.userData;
+      const { bin, totalHours, category, categoryHours } = obj.userData;
       const targetsList = Array.from(bin.targets).join(', ');
       const raHours = (bin.binRa / 15).toFixed(2);
       const decDeg = bin.binDec.toFixed(1);
       const avgHfr = bin.hfrCount ? (bin.hfrSum / bin.hfrCount).toFixed(2) : 'N/A';
 
+      let catHtml = '';
+      if (category && categoryHours) {
+        catHtml = `<div class="tooltip-row"><span>Segment (${category}):</span> <span class="tooltip-value" style="color:var(--accent-cyan);">${categoryHours.toFixed(1)} hrs</span></div>`;
+      }
+
       this.tooltip.innerHTML = `
         <div class="tooltip-title">${targetsList || 'Sky Bin'}</div>
         <div class="tooltip-row"><span>Coords (RA / Dec):</span> <span class="tooltip-value">${raHours}h / ${decDeg}°</span></div>
-        <div class="tooltip-row"><span>Integration Time:</span> <span class="tooltip-value">${totalHours.toFixed(1)} hrs (${bin.frames} frames)</span></div>
+        ${catHtml}
+        <div class="tooltip-row"><span>Total Integration:</span> <span class="tooltip-value">${totalHours.toFixed(1)} hrs (${bin.frames} frames)</span></div>
         <div class="tooltip-row"><span>Avg HFR:</span> <span class="tooltip-value">${avgHfr}</span></div>
       `;
       this.tooltip.style.left = `${clientX}px`;
@@ -524,7 +639,7 @@ export default {
       this.tooltip.classList.add('active');
     } else {
       if (this.hoveredObject) {
-        this.hoveredObject.material.emissiveIntensity = 0.2;
+        this.hoveredObject.material.emissiveIntensity = 0.25;
         this.hoveredObject = null;
       }
       this.tooltip.classList.remove('active');
